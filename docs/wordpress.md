@@ -54,3 +54,45 @@ host('wordpress.example.com')
 
 `post_max_size` is intentionally higher than `upload_max_filesize` to leave
 room for the rest of the request payload.
+
+## WordPress multisite
+
+Multisite mode is detected automatically when `local_url` is an array. After
+requiring `ps_wordpress.php`, set `local_url` and each host's `site_url` to arrays
+in matching order, with the primary site first:
+
+```php
+set('local_url', ['example.local', 'second.local']);
+host('uat.example.com')
+    ->set('site_url', ['example.uat.example.com', 'second.uat.example.com'])
+    ->set('labels', ['stage' => 'uat']);
+```
+
+Bare local domains use HTTP; bare remote domains use HTTPS. Include a scheme to
+override either default. Both arrays must have the same non-zero entry count.
+
+`dep syncfromremote stage=uat` and `dep synctoremote stage=uat` use network-aware
+database sync when `local_url` is an array. They repair the network and blog domains
+before WordPress boots, then replace serialized URLs across all tables while
+preserving GUIDs. Database exports retain the configured table exclusions. Remote
+sync confirmation uses the primary domain, and the existing production confirmation
+and backup steps still apply. Single-site projects retain their existing behavior.
+
+The public `syncfromremote:db`, `synctoremote:db`, and `synctoremote:confirm`
+tasks also detect the mode when invoked individually. `ps_wordpress.php` dispatches
+them to matching `wordpress:singlesite:*` tasks in `ps_wordpress_singlesite.php` or
+`wordpress:multisite:*` tasks in `ps_wordpress_multisite.php`. Uploads, plugins,
+themes, and other shared tasks stay in the main recipe.
+
+Both databases must already be multisite networks, with matching site mappings
+and environment-specific `DOMAIN_CURRENT_SITE` constants. Convert an existing
+single-site database before using multisite sync. Do not define `WP_HOME` or
+`WP_SITEURL` globally: these override every subsite's database URLs. Use host-only
+cookies (`COOKIE_DOMAIN = false`) for mapped domains and install multisite Apache
+rewrite rules.
+
+`dep changemultisitedomain stage=uat` changes one remote network/site domain. It
+requires exactly one host, validates the new `DOMAIN_CURRENT_SITE` first, asks for
+the destination domain as confirmation, and exports a backup before changing any
+data. It replaces URL forms (including `www`) without replacing bare domains in
+email addresses. This task does not configure DNS, TLS, or the web server.
