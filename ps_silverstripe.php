@@ -483,8 +483,17 @@ task('loadtoremote:assets', function () {
 fail('loadtoremote:assets', 'loadtoremote:assets:failed');
 
 task('loadtoremote:assets:failed', function () {
+    $backupPath = '/container/application/shared/assets-backup';
+    $assetsPath = rtrim(get('remote_assets_path'), '/');
+
+    if (!test('[ -d ' . $backupPath . ' ]')) {
+        writeln('<comment>No assets backup found - nothing to roll back.</comment>');
+        return;
+    }
+
     writeln('<info>Rolling back!</info>');
-    run('mv /container/application/shared/assets-backup /container/application/shared/assets');
+    // Remove any partial transfer first, otherwise mv nests the backup inside it.
+    run('rm -rf ' . $assetsPath . ' && mv ' . $backupPath . ' ' . $assetsPath);
     writeln('<info>Succesfully rolled back assets to current live version.</info>');
 });
 
