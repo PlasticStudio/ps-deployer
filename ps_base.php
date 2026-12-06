@@ -6,7 +6,7 @@ set('sitehost_client_id', '969806');
 set('php_config', []);
 
 /**
- * Synchronise optional per-host PHP settings without rewriting php.ini when
+ * Synchronise optional per-host PHP settings without rewriting ps-custom.ini when
  * the configured values already match.
  *
  * Example host config:
@@ -37,7 +37,7 @@ task('sitehost:sync-config', function () {
         $phpConfig[$key] = (string) $value;
     }
 
-    $iniPath = '/container/config/php/php.ini';
+    $iniPath = '/container/config/php/conf.d/ps-custom.ini';
     $encodedConfig = base64_encode(json_encode($phpConfig, JSON_THROW_ON_ERROR));
     $syncScript = <<<'PHP'
 $path = $argv[1];
