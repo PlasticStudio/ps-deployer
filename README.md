@@ -213,7 +213,7 @@ This is only available on certain containers.
 `->set('sitehost_restart_mode', 'apache-php');`
 
 PHP settings can optionally be configured per host. Deployments synchronise only
-the listed values to `/container/config/php/php.ini` before restarting, and leave
+the listed values to `/container/config/php/conf.d/ps-custom.ini` before restarting, and leave
 the file untouched when those values already match.
 
 `->set('php_config', ['post_max_size' => '100M']);`
