@@ -20,6 +20,7 @@ task('wordpress:singlesite:syncfromremote:db', function () {
     writeln("<info>Local WP Path: {$localWpPath}</info>");
 
     $skipTablesOption = buildSkipTablesOption();
+    $skippedOptionsBackup = preserveWordPressOptions();
 
     writeln('<comment>Exporting remote database and importing locally...</comment>');
     $exportCommand = "ssh {$remoteUser}@{$hostname} \"cd {$sharedPath} && ~/bin/wp db export - --allow-root {$skipTablesOption}\"";
@@ -35,6 +36,8 @@ task('wordpress:singlesite:syncfromremote:db', function () {
         ['timeout' => 1800]
     );
     writeln('<info>Search-replace complete</info>');
+
+    restoreWordPressOptions($skippedOptionsBackup);
 
     writeln('<comment>Flushing cache...</comment>');
     runLocally("{$localWp} cache flush --path={$localWpPath}");
@@ -73,6 +76,7 @@ task('wordpress:singlesite:synctoremote:db', function () {
     writeln("<info>Remote URL: {$remoteUrl}</info>");
 
     $skipTablesOption = buildSkipTablesOption();
+    $skippedOptionsBackup = preserveWordPressOptions(true);
 
     writeln('<comment>Exporting local database and importing to remote...</comment>');
     runLocally(
@@ -85,6 +89,8 @@ task('wordpress:singlesite:synctoremote:db', function () {
         "cd {$sharedPath} && ~/bin/wp search-replace '{$localUrl}' '{$remoteUrl}' --all-tables --precise --skip-columns=guid --allow-root",
         ['timeout' => 1800]
     );
+
+    restoreWordPressOptions($skippedOptionsBackup, true);
 
     run("cd {$sharedPath} && ~/bin/wp cache flush --allow-root");
     run("cd {$sharedPath} && ~/bin/wp rewrite flush --hard --allow-root");

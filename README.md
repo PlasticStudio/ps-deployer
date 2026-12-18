@@ -206,6 +206,23 @@ set('skip_tables', [
 ```
 
 
+To preserve particular WordPress options on the destination during database sync,
+set `skip_options` in `deploy.php`:
+
+```php
+set('skip_options', [
+    'blog_public',
+    'my_plugin_api_key',
+]);
+```
+
+Names are exact (no wildcards) and merge with `default_skip_options`, which is
+empty by default. Both sync directions preserve destination values and autoload
+settings, including through URL replacement. Missing options remain absent.
+This also applies to each existing multisite site's options table.
+See [the WordPress guide](docs/wordpress.md#skipping-options-during-database-sync)
+for details and recovery after a failed sync.
+
 Whenever you deploy to sitehost, it will update teh symlink, apache needs to be restarted in order for this to take effect.
 All deployments run `sitehost:restart` which will restart the container. 
 A new option which is better is to set the `sitehost_restart_mode` to `apache-php` in your deploy.php file. This will restart the apache and php only and not the whole container.

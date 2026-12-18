@@ -45,6 +45,8 @@ task('wordpress:multisite:syncfromremote:db', function () {
         writeln("<info>{$site['remoteUrl']} -> {$site['localUrl']}</info>");
     }
 
+    $skippedOptionsBackup = preserveWordPressOptions();
+
     writeln('<comment>Exporting remote database and importing locally...</comment>');
     runLocally(
         'bash -o pipefail -c ' . escapeshellarg(sprintf(
@@ -104,6 +106,8 @@ task('wordpress:multisite:syncfromremote:db', function () {
             escapeshellarg($localWpPath)
         ), ['timeout' => 1800]);
     }
+
+    restoreWordPressOptions($skippedOptionsBackup);
 
     writeln('<comment>Flushing cache and rewrite rules...</comment>');
     runLocally(sprintf('%s cache flush --path=%s', escapeshellarg($localWp), escapeshellarg($localWpPath)));
@@ -179,6 +183,8 @@ task('wordpress:multisite:synctoremote:db', function () {
         writeln("<info>{$site['localUrl']} -> {$site['remoteUrl']}</info>");
     }
 
+    $skippedOptionsBackup = preserveWordPressOptions(true);
+
     writeln('<comment>Exporting local database and importing to remote...</comment>');
     runLocally(
         'bash -o pipefail -c ' . escapeshellarg(sprintf(
@@ -239,6 +245,8 @@ task('wordpress:multisite:synctoremote:db', function () {
             escapeshellarg($site['remoteUrl'])
         ), ['timeout' => 1800]);
     }
+
+    restoreWordPressOptions($skippedOptionsBackup, true);
 
     writeln('<comment>Flushing remote cache and rewrite rules...</comment>');
     run(sprintf('cd %s && ~/bin/wp cache flush --allow-root', escapeshellarg($sharedPath)));

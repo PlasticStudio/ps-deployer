@@ -49,6 +49,8 @@ set('default_skip_tables', [
     'wp_wfwaffailures',
 ]);
 set('skip_tables', []);
+set('default_skip_options', []);
+set('skip_options', []);
 
 set('local_wp_path', '/var/www/html');
 set('local_wp_binary', '/usr/local/bin/wp');
@@ -454,5 +456,6 @@ task('deploy', [
 
 after('deploy:failed', 'deploy:unlock');
 
+require __DIR__ . '/ps_wordpress_options.php';
 require __DIR__ . '/ps_wordpress_singlesite.php';
 require __DIR__ . '/ps_wordpress_multisite.php';

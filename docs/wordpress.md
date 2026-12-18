@@ -28,6 +28,29 @@ Pulls a full copy of a remote environment down to your local machine. Prompts yo
 
 ---
 
+## Skipping options during database sync
+
+Set `skip_options` in `deploy.php` after requiring the WordPress recipe:
+
+```php
+set('skip_options', [
+    'blog_public',
+    'my_plugin_api_key',
+]);
+```
+
+These exact option names are merged with `default_skip_options` (empty by
+default). Wildcards are not supported. Both `syncfromremote:db` and
+`synctoremote:db` preserve the destination's existing values and autoload settings,
+including serialized values, through the database import and URL replacement.
+Options absent on the destination remain absent. Other options sync normally.
+On multisite, the list applies to each existing site's options table, including
+custom table prefixes; network settings in `sitemeta` are not included.
+
+Skipped rows are saved to a private temporary SQL file on the destination and
+restored before flushing caches. The file is removed after successful restoration.
+If the sync fails, its logged path is retained for recovery with `wp db import`.
+
 ## Deployment
 
 **`dep deploy`**
