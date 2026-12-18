@@ -9,7 +9,8 @@ require __DIR__ . '/ps_base.php';
 set('keep_releases', 5);
 set('writable_mode', 'chmod');
 set('remote_db_backup_path', '/container/backups/containers/latest/databases');
-set('remote_assets_backup_path', '/container/backups/containers/latest/application/shared/public/assets');
+set('remote_assets_backup_path', '/container/backups/containers/latest/application/public/wp-content/uploads/');
+set('remote_plugins_backup_path', '/container/backups/containers/latest/application/public/wp-content/plugins/');
 set('deploy_path', '/container/application/theme');
 set('identity_file', '~/.ssh/id_rsa');
 set('shared_path', '/container/application/public');
@@ -112,19 +113,65 @@ task('sitehost:config', function () {
 });
 
 /**
- * Prepare WP-CLI, SSH, wp-config.php, and PHP settings from deploy.php.
+ * Install PS Dashboard when missing and enable its WordPress-managed updates.
+ */
+task('wordpress:checkdashboardinstalled', function () {
+    if (test('command -v wp')) {
+        $binary = 'wp';
+    } else {
+        if (!test('[ -x ~/bin/wp ]')) {
+            invoke('sitehost:wpcli');
+        }
+        $binary = '~/bin/wp';
+    }
+    $wp = 'cd ' . escapeshellarg(get('shared_path')) . ' && ' . $binary . ' --allow-root';
+
+    if (!test($wp . ' core is-installed')) {
+        throw new \RuntimeException('WordPress must be configured and installed before installing PS Dashboard.');
+    }
+
+    if (!test($wp . ' plugin is-installed ps-dashboard')) {
+        $release = json_decode(run(
+            'curl -fsSL --connect-timeout 10 --max-time 30 '
+            . '-H ' . escapeshellarg('Accept: application/vnd.github+json') . ' '
+            . escapeshellarg('https://api.github.com/repos/PlasticStudio/ps-wordpress-dashboard/releases/latest')
+        ), true, 512, JSON_THROW_ON_ERROR);
+        $url = null;
+        foreach ($release['assets'] ?? [] as $asset) {
+            if (preg_match('/^ps-dashboard-\d+\.\d+\.\d+\.zip$/', $asset['name'] ?? '')) {
+                $url = $asset['browser_download_url'] ?? null;
+                break;
+            }
+        }
+        if (!$url) {
+            throw new \RuntimeException('The latest PS Dashboard release has no packaged plugin ZIP.');
+        }
+
+        $activate = test($wp . ' core is-installed --network') ? '--activate-network' : '--activate';
+        run($wp . ' plugin install ' . escapeshellarg($url) . ' ' . $activate, ['timeout' => 300]);
+    } else {
+        writeln('<info>PS Dashboard is already installed - skipping installation</info>');
+    }
+
+    run($wp . ' plugin auto-updates enable ps-dashboard');
+});
+
+/**
+ * Prepare WP-CLI, SSH, wp-config.php, PHP settings, and PS Dashboard.
  */
 task('sitehost:prepare', [
     'sitehost:wpcli',
     'sitehost:ssh',
     'sitehost:config',
     'sitehost:sync-config',
+    'wordpress:checkdashboardinstalled',
 ]);
 
 // ==================================================================
 // Ongoing Development
 
 task('savefromremote', [
+    'savefromremote:select-backup',
     'savefromremote:db',
     'savefromremote:plugins',
     'savefromremote:assets'
@@ -132,6 +179,7 @@ task('savefromremote', [
 
 task('savefromremote:latest', [
     'sitehost:backup',
+    'savefromremote:use-latest',
     'savefromremote:db',
     'savefromremote:plugins',
     'savefromremote:assets'
@@ -155,10 +203,12 @@ task('syncfromremote:confirm', function () {
 });
 
 task('savefromremote:db', function () {
-    writeln('<info>Retrieving db from SiteHost</info>');
-    writeln('<comment>Running rsync command "rsync -avhzrP {{remote_user}}@{{alias}}:{{remote_db_backup_path}} ./from-remote/"</comment>');
-    //-a, –archive | -v, –verbose | -h, –human-readable | -z, –compress | r, –recursive | -P,  --partial and --progress
-    runLocally('rsync -aqzrP {{remote_user}}@{{alias}}:{{remote_db_backup_path}} ./from-remote/', ['timeout' => 1800]);
+    $path = remoteBackupPath(get('remote_db_backup_path'));
+    writeln('<info>Retrieving database backup from ' . $path . '</info>');
+    runLocally(
+        'rsync -aqzrP {{remote_user}}@{{alias}}:' . escapeshellarg($path) . ' ./from-remote/',
+        ['timeout' => 1800]
+    );
     writeln('<info>Done!</info>');
 });
 
@@ -168,10 +218,13 @@ task('syncfromremote:db', function () {
 });
 
 task('savefromremote:assets', function () {
-    writeln('<info>Save assets from SiteHost</info>');
-    writeln('<comment>Running rsync command rsync -avhzrP {{remote_user}}@{{alias}}:{{shared_path}}/wp-content/uploads/ ./from-remote/uploads/</comment>');
-    //-a, –archive | -v, –verbose | -h, –human-readable | -z, –compress | r, –recursive | -P,  --partial and --progress
-    runLocally('rsync -avhzrP {{remote_user}}@{{alias}}:{{shared_path}}/wp-content/uploads/ ./from-remote/uploads/', ['timeout' => 1800]);
+    $path = remoteBackupPath(get('remote_assets_backup_path'));
+    writeln('<info>Downloading uploads from ' . $path . '</info>');
+    runLocally(
+        'rsync -avhzrP {{remote_user}}@{{alias}}:' . escapeshellarg(rtrim($path, '/') . '/')
+        . ' ./from-remote/uploads/',
+        ['timeout' => 1800]
+    );
     writeln('<info>Done!</info>');
 });
 
@@ -187,10 +240,13 @@ task('syncfromremote:assets', function () {
 });
 
 task('savefromremote:plugins', function () {
-    writeln('<info>Save plugins from SiteHost</info>');
-    writeln('<comment>Running rsync command rsync -avhzrP {{remote_user}}@{{alias}}:{{shared_path}}/wp-content/plugins/ ./from-remote/plugins/</comment>');
-    //-a, –archive | -v, –verbose | -h, –human-readable | -z, –compress | r, –recursive | -P,  --partial and --progress
-    runLocally('rsync -avhzrP {{remote_user}}@{{alias}}:{{shared_path}}/wp-content/plugins/ ./from-remote/plugins/', ['timeout' => 1800]);
+    $path = remoteBackupPath(get('remote_plugins_backup_path'));
+    writeln('<info>Downloading plugins from ' . $path . '</info>');
+    runLocally(
+        'rsync -avhzrP {{remote_user}}@{{alias}}:' . escapeshellarg(rtrim($path, '/') . '/')
+        . ' ./from-remote/plugins/',
+        ['timeout' => 1800]
+    );
     writeln('<info>Done!</info>');
 });
 
@@ -362,6 +418,7 @@ task('deploy', [
     'wordpress:theme:symlink',
     'composer:install',
     'sitehost:sync-config',
+    'wordpress:checkdashboardinstalled',
 ]);
 
 after('deploy:failed', 'deploy:unlock');

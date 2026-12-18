@@ -202,6 +202,7 @@ set('local_assets_path', function () {
     return $path . (testLocally('[ -d ' . escapeshellarg($path . '/public') . ' ]') ? '/public/assets/' : '/assets/');
 });
 set('remote_assets_path', '{{shared_path}}/{{shared_assets}}/');
+set('remote_assets_backup_path', '{{remote_backups_path}}/latest/application/shared/{{shared_assets}}/');
 
 /**
  * Run the MySQL client with the target environment's SilverStripe credentials.
@@ -268,18 +269,55 @@ PHP_SCRIPT;
 }
 
 /**
- * Finish exporting successfully before importing into the destination database.
+ * Select a database dump from the chosen container backup, without using the live database.
+ */
+function silverstripeBackupDatabaseCommand()
+{
+    $path = rtrim(remoteBackupPath(get('remote_db_backup_path')), '/');
+    $script = <<<'PHP_SCRIPT'
+$root = $argv[1];
+$files = [];
+$iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+foreach ($iterator as $file) {
+    if ($file->isFile() && preg_match('/\.sql(?:\.gz)?$/i', $file->getFilename())) {
+        $files[] = substr($file->getPathname(), strlen($root) + 1);
+    }
+}
+natsort($files);
+echo json_encode(array_values($files), JSON_THROW_ON_ERROR);
+PHP_SCRIPT;
+
+    $files = json_decode(run('php -r ' . escapeshellarg($script) . ' ' . escapeshellarg($path)), true, 512, JSON_THROW_ON_ERROR);
+    if (empty($files)) {
+        throw new \RuntimeException('No SQL backups found in ' . $path);
+    }
+    $file = count($files) === 1 ? $files[0] : askChoice('Choose a database backup to import', $files, 0);
+    if (is_array($file)) {
+        $file = reset($file);
+    }
+    if (!in_array($file, $files, true)) {
+        throw new \InvalidArgumentException('Invalid database backup selected.');
+    }
+
+    writeln('<info>Restoring database backup: ' . $file . '</info>');
+    return (str_ends_with(strtolower($file), '.gz') ? 'gzip -dc -- ' : 'cat -- ')
+        . escapeshellarg($path . '/' . $file);
+}
+
+/**
+ * Finish reading the source SQL before importing into the destination database.
  */
 function silverstripeSyncDatabase($toRemote)
 {
-    // Resolve both environments before starting an export or import.
     runLocally(silverstripeDatabaseCommand('check'));
-    run(silverstripeDatabaseCommand('check', true));
+    if ($toRemote) {
+        run(silverstripeDatabaseCommand('check', true));
+    }
 
     $ssh = 'ssh -p ' . escapeshellarg((string) get('port', 22)) . ' '
         . escapeshellarg(get('remote_user') . '@' . get('hostname'));
-    $remoteOperation = $toRemote ? 'import' : 'export';
-    $remoteCommand = $ssh . ' ' . escapeshellarg(silverstripeDatabaseCommand($remoteOperation, true));
+    $remoteSource = $toRemote ? silverstripeDatabaseCommand('import', true) : silverstripeBackupDatabaseCommand();
+    $remoteCommand = $ssh . ' ' . escapeshellarg($remoteSource);
     $localCommand = silverstripeDatabaseCommand($toRemote ? 'export' : 'import');
     $export = $toRemote ? $localCommand : $remoteCommand;
     $import = $toRemote ? $remoteCommand : $localCommand;
@@ -291,13 +329,14 @@ function silverstripeSyncDatabase($toRemote)
 }
 
 task('syncfromremote', [
+    'savefromremote:select-backup',
     'syncfromremote:confirm',
     'syncfromremote:db',
     'syncfromremote:assets',
 ]);
 
 task('syncfromremote:confirm', function () {
-    if (!askConfirmation('This will OVERWRITE your LOCAL database and assets. Continue?')) {
+    if (!askConfirmation('This will OVERWRITE your LOCAL database and assets with backup ' . get('remote_backup_name') . '. Continue?')) {
         throw new GracefulShutdownException('User aborted the sync.');
     }
 });
@@ -308,7 +347,8 @@ task('syncfromremote:db', function () {
 
 task('syncfromremote:assets', function () {
     $localPath = rtrim(get('local_assets_path'), '/') . '/';
-    $remotePath = get('remote_user') . '@' . get('hostname') . ':' . rtrim(get('remote_assets_path'), '/') . '/';
+    $remotePath = get('remote_user') . '@' . get('hostname') . ':'
+        . rtrim(remoteBackupPath(get('remote_assets_backup_path')), '/') . '/';
     $ssh = 'ssh -p ' . escapeshellarg((string) get('port', 22));
     runLocally('mkdir -p ' . escapeshellarg($localPath));
     runLocally(
@@ -361,41 +401,44 @@ task('synctoremote:assets', function () {
 });
 
 task('savefromremote', [
+    'savefromremote:select-backup',
     'savefromremote:db',
     'savefromremote:assets'
 ]);
 
 task('savefromremote:latest', [
     'sitehost:backup',
+    'savefromremote:use-latest',
     'savefromremote:db',
     'savefromremote:assets'
 ]);
 
 /**
  * Save DB from server.
- * Grabs the most recent backup i.e. previous nights DB
+ * Downloads database files from the selected backup.
  */
 task('savefromremote:db', function () {
-    writeln('<info>Retrieving db from SiteHost</info>');
-    writeln('<comment>Running rsync command "rsync -avhzrP {{remote_user}}@{{alias}}:{{remote_db_backup_path}} ./from-remote/"</comment>');
-    //-a, –archive | -v, –verbose | -h, –human-readable | -z, –compress | r, –recursive | -P,  --partial and --progress
-    runLocally('rsync -aqzrP {{remote_user}}@{{alias}}:{{remote_db_backup_path}} ./from-remote/', ['timeout' => 1800]);
+    $path = remoteBackupPath(get('remote_db_backup_path'));
+    writeln('<info>Retrieving database backup from ' . $path . '</info>');
+    runLocally(
+        'rsync -aqzrP {{remote_user}}@{{alias}}:' . escapeshellarg($path) . ' ./from-remote/',
+        ['timeout' => 1800]
+    );
     writeln('<info>Done!</info>');
 });
 
 /**
  * Save Assets from server.
- * Grabs the most recent backup i.e. previous nights Assets
+ * Downloads assets from the selected backup.
  */
 task('savefromremote:assets', function () {
-    writeln('<info>Save assets from SiteHost</info>');
-    writeln('<comment>Running rsync command rsync -avhzrP {{remote_user}}@{{alias}}:{{remote_assets_backup_path}} ./from-remote/</comment>');
-    //-a, –archive | -v, –verbose | -h, –human-readable | -z, –compress | r, –recursive | -P,  --partial and --progress
-    runLocally('rsync -avhzrP  {{remote_user}}@{{alias}}:{{remote_assets_backup_path}} ./from-remote/', ['timeout' => 1800]);
-
-    writeln('<info>==============</info>');
+    $path = remoteBackupPath(get('remote_assets_backup_path'));
+    writeln('<info>Downloading assets from ' . $path . '</info>');
+    runLocally(
+        'rsync -avhzrP {{remote_user}}@{{alias}}:' . escapeshellarg($path) . ' ./from-remote/',
+        ['timeout' => 1800]
+    );
     writeln('<info>Done!</info>');
-    writeln('<info>==============</info>');
 });
 
 /**

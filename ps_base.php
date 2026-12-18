@@ -4,6 +4,8 @@ namespace Deployer;
 
 set('sitehost_client_id', '969806');
 set('php_config', []);
+set('remote_backups_path', '/container/backups/containers');
+set('remote_backup_name', 'latest');
 
 /**
  * Synchronise optional per-host PHP settings without rewriting ps-custom.ini when
@@ -323,4 +325,59 @@ task('savefromremote:logs', function () {
             ['timeout' => 600]
         );
     }
+});
+
+/**
+ * Resolve an existing latest-backup path against the chosen backup folder.
+ */
+function remoteBackupPath($path)
+{
+    $latest = rtrim(get('remote_backups_path'), '/') . '/latest';
+    if ($path === $latest || str_starts_with($path, $latest . '/')) {
+        return rtrim(get('remote_backups_path'), '/') . '/' . get('remote_backup_name')
+            . substr($path, strlen($latest));
+    }
+
+    return $path;
+}
+
+task('savefromremote:select-backup', function () {
+    $script = <<<'PHP_SCRIPT'
+$root = $argv[1];
+$entries = scandir($root);
+if ($entries === false) {
+    throw new RuntimeException('Unable to list backup folders: ' . $root);
+}
+$folders = array_values(array_filter($entries, function ($name) use ($root) {
+    return $name !== '.' && $name !== '..' && is_dir($root . '/' . $name);
+}));
+echo json_encode($folders, JSON_THROW_ON_ERROR);
+PHP_SCRIPT;
+
+    $folders = json_decode(run(
+        'php -r ' . escapeshellarg($script) . ' ' . escapeshellarg(get('remote_backups_path'))
+    ), true, 512, JSON_THROW_ON_ERROR);
+
+    if (empty($folders)) {
+        throw new \RuntimeException('No backup folders found in ' . get('remote_backups_path'));
+    }
+
+    rsort($folders, SORT_NATURAL);
+    $choices = array_combine($folders, $folders);
+    $default = isset($choices['latest']) ? 'latest' : array_key_first($choices);
+    $choice = askChoice('Choose a backup folder to download', $choices, $default);
+    // Deployer returns an array when running with quiet output.
+    if (is_array($choice)) {
+        $choice = reset($choice);
+    }
+    if (!in_array($choice, $folders, true)) {
+        throw new \InvalidArgumentException('Invalid backup folder selected.');
+    }
+
+    set('remote_backup_name', $choice);
+    writeln('<info>Using backup: ' . $choice . '</info>');
+});
+
+task('savefromremote:use-latest', function () {
+    set('remote_backup_name', 'latest');
 });
