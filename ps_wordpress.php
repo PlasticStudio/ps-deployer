@@ -22,10 +22,25 @@ set('shared_files', []);
 set('writable_dirs', []);
 
 set('default_skip_tables', [
+    // Formidable Forms — submissions; form and field definitions still sync.
+    'wp_frm_items',
+    'wp_frm_item_metas',
+
+    // WP Activity Log — activity events and metadata.
+    'wp_wsal_occurrences',
+    'wp_wsal_metadata',
+
+    // Redirection — redirect and 404 logs; redirect rules still sync.
+    'wp_redirection_logs',
+    'wp_redirection_404',
+
+    // Action Scheduler — scheduled actions, claims, groups, and logs.
     'wp_actionscheduler_actions',
     'wp_actionscheduler_claims',
     'wp_actionscheduler_groups',
     'wp_actionscheduler_logs',
+
+    // Wordfence — security logs, scan data, caches, and configuration.
     'wp_wfauditevents',
     'wp_wfblockediplog',
     'wp_wfblocks7',
@@ -51,22 +66,57 @@ set('default_skip_tables', [
 ]);
 set('skip_tables', []);
 
+// Exclude Formidable submission uploads, including multisite upload trees.
+set('default_upload_excludes', ['formidable/']);
+set('upload_excludes', []);
+
 set('local_wp_path', '/var/www/html');
 set('local_wp_binary', '/usr/local/bin/wp');
 
-function buildSkipTablesOption()
+function buildSkipTablesOption($remote = false)
 {
-    $tables = array_merge(
-        get('default_skip_tables'),
-        get('skip_tables')
-    );
-    $tables = array_values(array_unique(array_filter(array_map('trim', $tables))));
+    $wp = $remote
+        ? 'cd ' . escapeshellarg(get('shared_path')) . ' && ~/bin/wp --allow-root'
+        : escapeshellarg(get('local_wp_binary')) . ' --path=' . escapeshellarg(get('local_wp_path'));
+    $prefixCommand = $wp . ' config get table_prefix --type=variable';
+    $tablesCommand = $wp . ' db tables --all-tables --format=json';
+    $prefix = trim($remote ? run($prefixCommand) : runLocally($prefixCommand));
+    if (!preg_match('/^[A-Za-z0-9_]+$/', $prefix)) {
+        throw new \RuntimeException('Invalid source WordPress table prefix.');
+    }
+    $available = json_decode($remote ? run($tablesCommand) : runLocally($tablesCommand), true, 512, JSON_THROW_ON_ERROR);
+    if (!is_array($available)) {
+        throw new \RuntimeException('Unable to list source WordPress tables.');
+    }
+    $extra = array_values(array_unique(array_filter(array_map('trim', get('skip_tables')))));
+    $tables = [];
 
-    if (empty($tables)) {
-        return '';
+    foreach ($available as $table) {
+        if (in_array($table, $extra, true)) {
+            $tables[] = $table;
+            continue;
+        }
+        foreach (get('default_skip_tables') as $default) {
+            // Defaults use wp_ as a placeholder; resolve actual names and casing.
+            $pattern = str_starts_with($default, 'wp_')
+                ? preg_quote($prefix, '/') . '(?:[0-9]+_)?' . preg_quote(substr($default, 3), '/')
+                : preg_quote($default, '/');
+            if (preg_match('/^' . $pattern . '$/i', $table)) {
+                $tables[] = $table;
+                break;
+            }
+        }
     }
 
-    return '--exclude_tables=' . escapeshellarg(implode(',', $tables));
+    return empty($tables) ? '' : '--exclude_tables=' . escapeshellarg(implode(',', $tables));
+}
+
+function buildWordpressUploadExcludes()
+{
+    $patterns = array_unique(array_merge(get('default_upload_excludes'), get('upload_excludes')));
+    return implode(' ', array_map(function ($pattern) {
+        return '--exclude=' . escapeshellarg($pattern);
+    }, $patterns));
 }
 
 // ==================================================================
@@ -221,7 +271,8 @@ task('savefromremote:assets', function () {
     $path = remoteBackupPath(get('remote_assets_backup_path'));
     writeln('<info>Downloading uploads from ' . $path . '</info>');
     runLocally(
-        'rsync -avhzrP {{remote_user}}@{{alias}}:' . escapeshellarg(rtrim($path, '/') . '/')
+        'rsync -avhzrP ' . buildWordpressUploadExcludes()
+        . ' {{remote_user}}@{{alias}}:' . escapeshellarg(rtrim($path, '/') . '/')
         . ' ./from-remote/uploads/',
         ['timeout' => 1800]
     );
@@ -229,13 +280,14 @@ task('savefromremote:assets', function () {
 });
 
 task('syncfromremote:assets', function () {
-    writeln('<info>Save assets from SiteHost</info>');
-    writeln('<comment>Note: These replace your local wp-content/uploads directory</comment>');
-    writeln('<comment>Running rsync command rsync -avhzrP {{remote_user}}@{{alias}}:{{shared_path}}/wp-content/uploads/ ./wp-content/uploads/</comment>');
-    // Clear existing uploads before syncing to avoid deleted files lingering in the uploads directory
-    runLocally('rm -rf ./wp-content/uploads/*');
-    //-a, –archive | -v, –verbose | -h, –human-readable | -z, –compress | r, –recursive | -P,  --partial and --progress
-    runLocally('rsync -avhzrP {{remote_user}}@{{alias}}:{{shared_path}}/wp-content/uploads/ ./wp-content/uploads/', ['timeout' => 1800]);
+    writeln('<info>Syncing uploads from SiteHost, excluding form submissions</info>');
+    runLocally('mkdir -p ./wp-content/uploads');
+    // Rsync preserves excluded folders while deleting other stale local uploads.
+    runLocally(
+        'rsync -avhzrP --delete ' . buildWordpressUploadExcludes()
+        . ' {{remote_user}}@{{alias}}:{{shared_path}}/wp-content/uploads/ ./wp-content/uploads/',
+        ['timeout' => 1800]
+    );
     writeln('<info>Done!</info>');
 });
 
@@ -323,11 +375,11 @@ task('synctoremote:assets', function () {
     $sharedPath = get('shared_path');
 
     writeln('<info>Syncing uploads to remote...</info>');
-    writeln('<comment>Note: This replaces the remote wp-content/uploads directory</comment>');
+    writeln('<comment>Excluded form submission uploads on the remote are preserved</comment>');
 
-    run("rm -rf {$sharedPath}/wp-content/uploads/*");
     runLocally(
-        "rsync -avhzrP ./wp-content/uploads/ {$remoteUser}@{$hostname}:{$sharedPath}/wp-content/uploads/",
+        'rsync -avhzrP --delete ' . buildWordpressUploadExcludes()
+        . " ./wp-content/uploads/ {$remoteUser}@{$hostname}:{$sharedPath}/wp-content/uploads/",
         ['timeout' => 1800]
     );
 

@@ -54,7 +54,7 @@ task('wordpress:multisite:syncfromremote:db', function () {
             escapeshellarg(sprintf(
                 'cd %s && ~/bin/wp db export - --allow-root %s',
                 escapeshellarg($sharedPath),
-                buildSkipTablesOption()
+                buildSkipTablesOption(true)
             )),
             escapeshellarg($localWp),
             escapeshellarg($localWpPath)
