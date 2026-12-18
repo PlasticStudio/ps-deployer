@@ -193,6 +193,173 @@ task('confirm', function () {
     }
 })->select('stage=prod');
 
+// ==================================================================
+// Environment Sync
+
+set('local_path', '/var/www/html');
+set('local_assets_path', function () {
+    $path = rtrim(get('local_path'), '/');
+    return $path . (testLocally('[ -d ' . escapeshellarg($path . '/public') . ' ]') ? '/public/assets/' : '/assets/');
+});
+set('remote_assets_path', '{{shared_path}}/{{shared_assets}}/');
+
+/**
+ * Run the MySQL client with the target environment's SilverStripe credentials.
+ * Local SS_DATABASE_* values come from the Docker Compose web container.
+ */
+function silverstripeDatabaseCommand($operation, $remote = false)
+{
+    $script = <<<'PHP_SCRIPT'
+require 'vendor/autoload.php';
+
+if (!class_exists('SilverStripe\Core\EnvironmentLoader')) {
+    throw new RuntimeException('Database sync requires SilverStripe 4 or later.');
+}
+
+(new \SilverStripe\Core\EnvironmentLoader())->loadFile($argv[2]);
+$value = function ($name, $default = '') {
+    $value = \SilverStripe\Core\Environment::getEnv($name);
+    return $value === false || $value === null ? $default : (string) $value;
+};
+
+$name = $value('SS_DATABASE_NAME');
+$user = $value('SS_DATABASE_USERNAME');
+if ($name === '' || $user === '') {
+    throw new RuntimeException('Set SS_DATABASE_NAME and SS_DATABASE_USERNAME in the Docker Compose web environment or .env before syncing.');
+}
+$name = $value('SS_DATABASE_PREFIX') . $name . $value('SS_DATABASE_SUFFIX');
+
+if ($argv[1] === 'check') {
+    exit(0);
+}
+
+$arguments = [
+    '--host=' . $value('SS_DATABASE_SERVER', 'localhost'),
+    '--port=' . $value('SS_DATABASE_PORT', '3306'),
+    '--user=' . $user,
+];
+
+if ($argv[1] === 'export') {
+    $command = array_merge(['mysqldump'], $arguments, [
+        '--single-transaction', '--quick', '--no-tablespaces', '--', $name,
+    ]);
+} elseif ($argv[1] === 'import') {
+    $command = array_merge(['mysql'], $arguments, [$name]);
+} else {
+    throw new InvalidArgumentException('Unknown database sync operation.');
+}
+
+// Keep the password out of command arguments and Deployer output.
+putenv('MYSQL_PWD=' . $value('SS_DATABASE_PASSWORD'));
+$process = proc_open($command, [STDIN, STDOUT, STDERR], $pipes);
+if (!is_resource($process)) {
+    throw new RuntimeException('Unable to start the MySQL client.');
+}
+exit(proc_close($process));
+PHP_SCRIPT;
+
+    $path = rtrim(get($remote ? 'current_path' : 'local_path'), '/');
+    $envPath = $remote ? rtrim(get('shared_path'), '/') . '/.env' : $path . '/.env';
+
+    return 'cd ' . escapeshellarg($path)
+        . ' && php -r ' . escapeshellarg($script)
+        . ' ' . escapeshellarg($operation)
+        . ' ' . escapeshellarg($envPath);
+}
+
+/**
+ * Finish exporting successfully before importing into the destination database.
+ */
+function silverstripeSyncDatabase($toRemote)
+{
+    // Resolve both environments before starting an export or import.
+    runLocally(silverstripeDatabaseCommand('check'));
+    run(silverstripeDatabaseCommand('check', true));
+
+    $ssh = 'ssh -p ' . escapeshellarg((string) get('port', 22)) . ' '
+        . escapeshellarg(get('remote_user') . '@' . get('hostname'));
+    $remoteOperation = $toRemote ? 'import' : 'export';
+    $remoteCommand = $ssh . ' ' . escapeshellarg(silverstripeDatabaseCommand($remoteOperation, true));
+    $localCommand = silverstripeDatabaseCommand($toRemote ? 'export' : 'import');
+    $export = $toRemote ? $localCommand : $remoteCommand;
+    $import = $toRemote ? $remoteCommand : $localCommand;
+
+    $script = 'set -e; umask 077; dump=$(mktemp); trap \'rm -f "$dump"\' EXIT; '
+        . '( ' . $export . ' ) > "$dump"; ( ' . $import . ' ) < "$dump"';
+    runLocally('bash -o pipefail -c ' . escapeshellarg($script), ['timeout' => 1800]);
+    writeln('<info>Database sync complete</info>');
+}
+
+task('syncfromremote', [
+    'syncfromremote:confirm',
+    'syncfromremote:db',
+    'syncfromremote:assets',
+]);
+
+task('syncfromremote:confirm', function () {
+    if (!askConfirmation('This will OVERWRITE your LOCAL database and assets. Continue?')) {
+        throw new GracefulShutdownException('User aborted the sync.');
+    }
+});
+
+task('syncfromremote:db', function () {
+    silverstripeSyncDatabase(false);
+});
+
+task('syncfromremote:assets', function () {
+    $localPath = rtrim(get('local_assets_path'), '/') . '/';
+    $remotePath = get('remote_user') . '@' . get('hostname') . ':' . rtrim(get('remote_assets_path'), '/') . '/';
+    $ssh = 'ssh -p ' . escapeshellarg((string) get('port', 22));
+    runLocally('mkdir -p ' . escapeshellarg($localPath));
+    runLocally(
+        'rsync -avzP --delete -e ' . escapeshellarg($ssh) . ' '
+        . escapeshellarg($remotePath) . ' ' . escapeshellarg($localPath),
+        ['timeout' => 1800]
+    );
+});
+
+task('synctoremote', [
+    'synctoremote:confirm',
+    'synctoremote:doubleconfirm',
+    'sitehost:backup',
+    'synctoremote:db',
+    'synctoremote:assets',
+]);
+
+task('synctoremote:confirm', function () {
+    $siteUrl = get('site_url', get('hostname'));
+    $input = ask("This will OVERWRITE the REMOTE database and assets on {$siteUrl}. Type {$siteUrl} to confirm: ");
+    if (trim($input) !== $siteUrl) {
+        throw new GracefulShutdownException('User aborted the sync.');
+    }
+});
+
+task('synctoremote:doubleconfirm', function () {
+    if (!askConfirmation('Are you sure you want to sync your local environment to production?')) {
+        throw new GracefulShutdownException('User aborted the sync.');
+    }
+})->select('stage=prod');
+
+task('synctoremote:db', function () {
+    silverstripeSyncDatabase(true);
+});
+
+task('synctoremote:assets', function () {
+    $localPath = rtrim(get('local_assets_path'), '/') . '/';
+    if (!testLocally('[ -d ' . escapeshellarg($localPath) . ' ]')) {
+        throw new \RuntimeException('Local assets directory does not exist: ' . $localPath);
+    }
+    $remotePath = rtrim(get('remote_assets_path'), '/') . '/';
+    $destination = get('remote_user') . '@' . get('hostname') . ':' . $remotePath;
+    $ssh = 'ssh -p ' . escapeshellarg((string) get('port', 22));
+    run('mkdir -p ' . escapeshellarg($remotePath));
+    runLocally(
+        'rsync -avzP --delete -e ' . escapeshellarg($ssh) . ' '
+        . escapeshellarg($localPath) . ' ' . escapeshellarg($destination),
+        ['timeout' => 1800]
+    );
+});
+
 task('savefromremote', [
     'savefromremote:db',
     'savefromremote:assets'
@@ -229,31 +396,6 @@ task('savefromremote:assets', function () {
     writeln('<info>==============</info>');
     writeln('<info>Done!</info>');
     writeln('<info>==============</info>');
-});
-
-/**
- * Save specific logs from server.
- * Downloads silverstripe.log, apache2/error.log, and apache2/access.log
- */
-task('savefromremote:logs', function () {
-    writeln('<info>Retrieving specific logs from SiteHost</info>');
-
-    // Ensure the local directory exists
-    runLocally('mkdir -p ./from-remote/logs/apache2');
-
-    // Download silverstripe.log
-    writeln('<comment>Downloading silverstripe.log</comment>');
-    runLocally('rsync -avzP {{remote_user}}@{{alias}}:/container/logs/silverstripe.log ./from-remote/logs/', ['timeout' => 600]);
-
-    // Download apache2/error.log
-    writeln('<comment>Downloading apache2/error.log</comment>');
-    runLocally('rsync -avzP {{remote_user}}@{{alias}}:/container/logs/apache2/error.log ./from-remote/logs/apache2/', ['timeout' => 600]);
-
-    // Download apache2/access.log
-    writeln('<comment>Downloading apache2/access.log</comment>');
-    runLocally('rsync -avzP {{remote_user}}@{{alias}}:/container/logs/apache2/access.log ./from-remote/logs/apache2/', ['timeout' => 600]);
-
-    writeln('<info>Log retrieval completed!</info>');
 });
 
 /**
@@ -305,6 +447,7 @@ task('deploy', [
     // TODO: check if required 'deploy:clear_paths',
     'silverstripe:buildflush',
     'deploy:publish',
+    'sitehost:sync-config',
     'sitehost:restart'
 ]);
 

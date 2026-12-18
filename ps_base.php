@@ -300,3 +300,27 @@ task('sitehost:deploymentbackup', function () {
     }
 
 })->select('stage=prod');
+
+/**
+ * Download available SiteHost application and Apache logs for either CMS.
+ */
+task('savefromremote:logs', function () {
+    runLocally('mkdir -p ./from-remote/logs/apache2');
+
+    foreach (['silverstripe.log', 'apache2/error.log', 'apache2/access.log'] as $log) {
+        $remotePath = '/container/logs/' . $log;
+        if (!test('[ -f ' . escapeshellarg($remotePath) . ' ]')) {
+            writeln('<comment>Skipping missing log: ' . $log . '</comment>');
+            continue;
+        }
+
+        $directory = './from-remote/logs/' . (dirname($log) === '.' ? '' : dirname($log) . '/');
+        runLocally('mkdir -p ' . escapeshellarg($directory));
+        writeln('<info>Downloading ' . $log . '</info>');
+        runLocally(
+            'rsync -avzP {{remote_user}}@{{alias}}:' . escapeshellarg($remotePath)
+            . ' ' . escapeshellarg($directory),
+            ['timeout' => 600]
+        );
+    }
+});

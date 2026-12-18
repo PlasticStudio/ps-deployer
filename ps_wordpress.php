@@ -112,12 +112,13 @@ task('sitehost:config', function () {
 });
 
 /**
- * Runs initial server preparation steps: SSH key setup and wp-config modifications.
+ * Prepare WP-CLI, SSH, wp-config.php, and PHP settings from deploy.php.
  */
 task('sitehost:prepare', [
     'sitehost:wpcli',
     'sitehost:ssh',
     'sitehost:config',
+    'sitehost:sync-config',
 ]);
 
 // ==================================================================
@@ -354,6 +355,7 @@ task('wordpress:theme:symlink', function () {
 desc('Deploy theme');
 task('deploy', [
     'confirm',
+    'sitehost:deploymentbackup',
     'deploy:config',
     'deploy:prepare',
     'deploy:publish',
