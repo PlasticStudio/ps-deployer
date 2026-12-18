@@ -1,6 +1,11 @@
 # ps-deployer
 
 
+Shared SiteHost tasks live in `ps_base.php`, loaded by both CMS recipes.
+
+CMS-specific SiteHost tasks and preparation sequences live in the SiteHost section
+of `ps_wordpress.php` or `ps_silverstripe.php`.
+
 ## Quick access commands
 
 `dep deploy stage=uat`
@@ -39,7 +44,7 @@ To keep normal set up - add to your docker file environment
 1. Make sure you are running the latest docker image (you can pull this from inside docker desktop). deployer 7 currently works with 8.1 and 8.0 docker images.
 2. Install the new module `composer require --dev PlasticStudio/ps-deployer ` this now contains all the tasks that were present in the old deploy.php
 3. Rename your `deploy.php` to `deploy-backup.php`
-4. Create new `deploy.php` and add below new code all. 
+4. Create new `deploy.php` and add below new code all.
     ```
     <?php
 
@@ -75,10 +80,10 @@ To keep normal set up - add to your docker file environment
    This will delete public folder and have it ready for symlink
    Set up ssh key for you to copy
    Set up php default config
-   
+
    EXISITING CONTAINER: If this is an existing container then we will need to prepare sitehost. You will want to keep the current path for deploying. Uncomment the below line in your deploy.php file.
    `//set('current_path', '/container/application/current');`
-   
+
    UPGRADING CONTAINER: todo
 
 8. If this is an existing container then the final thing we will need to do is on your FIRST deployment, deploy by release_name. This will be the current release +1.
@@ -140,14 +145,14 @@ This will:
 
 - Delete public directory which is created on first creation of a Sitehost server, so we can use this path as a symlink
 - Generates ssh key which you can copy to deployment keys on github project
-- Create php default config 
+- Create php default config
 
 
-If you are doing a container upgrade on Sitehost then you will want to run this command immediately after 
+If you are doing a container upgrade on Sitehost then you will want to run this command immediately after
 
 `dep sitehost:prepare:deploy stage=uat --branch=master`
 
-This will update the config to the defaults and fix the symlink 
+This will update the config to the defaults and fix the symlink
 
 
 
@@ -207,7 +212,7 @@ set('skip_tables', [
 
 
 Whenever you deploy to sitehost, it will update teh symlink, apache needs to be restarted in order for this to take effect.
-All deployments run `sitehost:restart` which will restart the container. 
+All deployments run `sitehost:restart` which will restart the container.
 A new option which is better is to set the `sitehost_restart_mode` to `apache-php` in your deploy.php file. This will restart the apache and php only and not the whole container.
 This is only available on certain containers.
 `->set('sitehost_restart_mode', 'apache-php');`
@@ -222,7 +227,7 @@ the file untouched when those values already match.
 ### Docker
 Deployer comes with ps docker image.
 
-make sure to include `- ~/.ssh:/tmp/.ssh:ro` as a mounted volume in the docker-compose.yml 
+make sure to include `- ~/.ssh:/tmp/.ssh:ro` as a mounted volume in the docker-compose.yml
 
 
-Keep old version of 
+Keep old version of

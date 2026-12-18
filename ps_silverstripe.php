@@ -5,6 +5,7 @@ namespace Deployer;
 use Deployer\Exception\GracefulShutdownException;
 
 require 'recipe/common.php';
+require_once __DIR__ . '/ps_base.php';
 
 // set('dotenv', '{{current_path}}/.env');
 set('keep_releases', 5);
@@ -16,6 +17,9 @@ set('identity_file', '~/.ssh/id_rsa');
 set('upgrade_path', '/container/application/upgrade');
 set('shared_path', '/container/application/shared');
 set('sitehost_restart_mode', 'container'); //This can also be set to apache
+
+// ==================================================================
+// SiteHost
 
 /**
  * Sitehost - this is the upgrade script from mysql 8 to 8.4
@@ -63,24 +67,6 @@ task('sitehost:upgrade-mysql:rollback', function () {
     run('cp {{upgrade_path}}/.env.backup {{shared_path}}/.env');
 });
 
-
-task('sitehost:prepare', [
-    'sitehost:symlink',
-    'sitehost:ssh',
-    'sitehost:phpconfig',
-    'sitehost:listreleases'
-]);
-
-
-//deploy post Sitehost major upgrade
-task('sitehost:prepare:deploy', [
-    'sitehost:prepare',
-    'deploy'
-]);
-
-//Future default .env file based on inputs, this might need to be in "first"
-//TODO: Set up sitehost container via api
-
 /**
  * Sitehost
  */
@@ -98,40 +84,6 @@ task('sitehost:symlink', function () {
 /**
  * Sitehost
  */
-task('sitehost:ssh', function () {
-    //Test if ssh keys for deployments have been generated.
-    if (test('[ ! -f ~/.ssh/id_rsa ]')) {
-        writeln('Generating new ssh key');
-        run('ssh-keygen -f ~/.ssh/id_rsa -t rsa -N ""');
-        run('cat ~/.ssh/id_rsa.pub', ['real_time_output' => true]);
-        writeln('Copy this key to the projects deploy keys on github');
-    } else {
-        writeln('ssh key found - skipping');
-        run('cat ~/.ssh/id_rsa.pub', ['real_time_output' => true]);
-        writeln('Copy this key to the projects deploy keys on github');
-    }
-});
-
-/**
- * Sitehost
- */
-task('sitehost:phpconfig', function () {
-    //Update php config to default
-    if (test('[ ! -f ~/container/config/php/conf.d/ps-custom.ini ]')) {
-        writeln('No default custom php has been configured');
-        writeln('Creating "~/container/config/php/conf.d/ps-custom.ini" and adding defaults');
-        run('echo "memory_limit=512M" >> ~/container/config/php/conf.d/ps-custom.ini');
-        //TODO: POST_MAX
-        //TODO: EXECUTION TIME
-        //TODO: UPLOAD_MAX
-    } else {
-        writeln('php has been configured - skipping');
-    }
-});
-
-/**
- * Sitehost
- */
 task('sitehost:listreleases', function () {
     if (test('[ -d ~/container/application/releases ]')) {
         run('ls ~/container/application/releases', ['real_time_output' => true]);
@@ -140,168 +92,22 @@ task('sitehost:listreleases', function () {
     }
 });
 
+task('sitehost:prepare', [
+    'sitehost:symlink',
+    'sitehost:ssh',
+    'sitehost:phpconfig',
+    'sitehost:listreleases'
+]);
 
 
-task('sitehost:restart', function () {
+//deploy post Sitehost major upgrade
+task('sitehost:prepare:deploy', [
+    'sitehost:prepare',
+    'deploy'
+]);
 
-    //check restart mode
-    if (get('sitehost_restart_mode') == 'restart-apache-php') {
-        writeln('<info>Restarting apache & php</info>');
-        run('supervisorctl restart apache2 php');
-        return;
-    }
-
-    if (get('sitehost_restart_mode') == 'signal-apache-php') {
-        writeln('<info>signal SIGUSR2 php</info>');
-        run('supervisorctl signal SIGUSR2 php');
-        writeln('<info>signal SIGUSR1 apache2</info>');
-        run('supervisorctl signal SIGUSR1 apache2');
-        return;
-    }
-
-    //fallback to normal
-
-    if (testLocally('[ -f /var/www/sitehost-api-key.txt ]')) {
-        $config = file_get_contents('/var/www/sitehost-api-key.txt');
-        set('sitehost_api_key', trim($config));
-    }
-
-    if (!get('sitehost_api_key')) {
-        writeln('<error>SKIPPING SITEHOST RESTART - sitehost_api_key not set - You may need to add a the sitehost-api-key.txt to your parent directory or update your docker image</error>');
-        return;
-    }
-
-    if (!get('sitehost_client_id')) {
-        writeln('<error>SKIPPING SITEHOST RESTART - sitehost_client_id not set</error>');
-        return;
-    }
-
-    if (!get('sitehost_server_name')) {
-        writeln('<error>SKIPPING SITEHOST RESTART - sitehost_server_name not set</error>');
-        return;
-    }
-
-    if (!get('sitehost_stack_name')) {
-        writeln('<error>SKIPPING SITEHOST RESTART - sitehost_stack_name not set</error>');
-        return;
-    }
-
-    $ch = curl_init();
-    curl_setopt($ch, CURLOPT_URL, "https://api.sitehost.nz/1.2/cloud/stack/restart.json");
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-    curl_setopt($ch, CURLOPT_POST, 1);
-    $body = array(
-        'apikey' => get('sitehost_api_key'),
-        'client_id' => get('sitehost_client_id'),
-        'server' => get('sitehost_server_name'),
-        'name' => get('sitehost_stack_name'),
-    );
-    curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
-    writeln('<info>Trigger a containter restart {{sitehost_stack_name}} on {{sitehost_server_name}}</info>');
-
-    $response = curl_exec($ch);
-    $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-
-    writeln('<info>Response from Sitehost: ' . $response . '</info>');
-
-    curl_close($ch);
-
-    //Todo loop over and wait for success response
-});
-
-
-
-task('sitehost:backup', function () {
-    if (testLocally('[ -f /var/www/sitehost-api-key.txt ]')) {
-        $config = file_get_contents('/var/www/sitehost-api-key.txt');
-        set('sitehost_api_key', trim($config));
-    }
-
-    if (!get('sitehost_api_key')) {
-        writeln('<error>SKIPPING SITEHOST BACKUP - sitehost_api_key not set - You may need to add a the sitehost-api-key.txt to your parent directory or update your docker image</error>');
-        return;
-    }
-
-    if (!get('sitehost_client_id')) {
-        writeln('<error>SKIPPING SITEHOST BACKUP - sitehost_client_id not set</error>');
-        return;
-    }
-
-    if (!get('sitehost_server_name')) {
-        writeln('<error>SKIPPING SITEHOST BACKUP - sitehost_server_name not set</error>');
-        return;
-    }
-
-    if (!get('sitehost_stack_name')) {
-        writeln('<error>SKIPPING SITEHOST BACKUP - sitehost_stack_name not set</error>');
-        return;
-    }
-
-    $ch = curl_init();
-    curl_setopt($ch, CURLOPT_URL, "https://api.sitehost.nz/1.2/cloud/stack/backup.json");
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-    curl_setopt($ch, CURLOPT_POST, 1);
-    $body = array(
-        'apikey' => get('sitehost_api_key'),
-        'client_id' => get('sitehost_client_id'),
-        'server' => get('sitehost_server_name'),
-        'name' => get('sitehost_stack_name'),
-    );
-    curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
-    writeln('<info>Trigger a containter backup {{sitehost_stack_name}} on {{sitehost_server_name}}</info>');
-
-    $backupResponse = curl_exec($ch);
-    $backupStatusCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-
-    writeln('<info>Response from Sitehost: ' . $backupResponse . '</info>');
-
-    curl_close($ch);
-
-    $backupResponse = json_decode($backupResponse, true);
-
-    // if response.status is true, start looping the job endpoint to wait for a completed response
-    if ($backupStatusCode == 200 && isset($backupResponse['return']) && isset($backupResponse['return']['job_id'])) {
-
-        writeln('<info>Waiting for backup to complete...</info>');
-
-        $job_url = "https://api.sitehost.nz/1.2/job/get.json?apikey=" . get('sitehost_api_key') . "&job_id=" . $backupResponse['return']['job_id'] . "&type=scheduler"; // scheduler or daemon
-
-        $ch = curl_init();
-
-        // Loop until the job is completed
-        do {
-            sleep(5); //. Check every 5 seconds for completed backup
-
-            curl_setopt($ch, CURLOPT_URL, $job_url);
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-            $jobResponse = curl_exec($ch);
-            $jobStatusCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-
-            // Decode the response and check the status
-            $jobStatus = json_decode($jobResponse, true);
-
-        } while ($jobStatus['return']['state'] != 'Completed');
-
-        curl_close($ch);
-
-        writeln('<info>Backup completed</info>');
-
-    }
-});
-
-
-
-task('sitehost:deploymentbackup', function () {
-
-    if (askConfirmation('Do you want to run a backup before deploying?')) {
-        invoke("sitehost:backup");
-    } else {
-        writeln('Ok, skipping backup.');
-    }
-
-})->select('stage=prod');
-
-
+//Future default .env file based on inputs, this might need to be in "first"
+//TODO: Set up sitehost container via api
 
 /**
  * Silverstripe configuration
