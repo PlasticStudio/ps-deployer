@@ -16,6 +16,16 @@ Checks for an SSH key on the remote server. If none exists, generates a new one 
 **`dep sitehost:config`**
 Modifies `wp-config.php` on the remote server. Comments out `WP_DEBUG` and adds a `require_once` for `wp-config-env.php`.
 
+**`dep wordpress:install-dashboard <host>`**
+Run once after WordPress is configured and installed. Downloads the latest
+packaged PS Dashboard GitHub release, activates it (network-wide on multisite),
+and enables WordPress-managed auto-updates. Existing installations are left
+unchanged. Installation uses WP-CLI with site themes/plugins skipped.
+
+This is an explicit command: `sitehost:prepare` and `deploy` do not check for,
+install, activate or update Dashboard. Its own plugin updater handles later
+releases. The old `wordpress:checkdashboardinstalled` task has been removed.
+
 ---
 
 ## Ongoing Development

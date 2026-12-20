@@ -165,7 +165,7 @@ task('sitehost:config', function () {
 /**
  * Install PS Dashboard when missing and enable its WordPress-managed updates.
  */
-task('wordpress:checkdashboardinstalled', function () {
+task('wordpress:install-dashboard', function () {
     if (test('command -v wp')) {
         $binary = 'wp';
     } else {
@@ -174,34 +174,36 @@ task('wordpress:checkdashboardinstalled', function () {
         }
         $binary = '~/bin/wp';
     }
-    $wp = 'cd ' . escapeshellarg(get('shared_path')) . ' && ' . $binary . ' --allow-root';
+    $wp = 'cd ' . escapeshellarg(get('shared_path')) . ' && ' . $binary . ' --allow-root --skip-plugins --skip-themes';
 
     if (!test($wp . ' core is-installed')) {
         throw new \RuntimeException('WordPress must be configured and installed before installing PS Dashboard.');
     }
 
-    if (!test($wp . ' plugin is-installed ps-dashboard')) {
-        $release = json_decode(run(
-            'curl -fsSL --connect-timeout 10 --max-time 30 '
-            . '-H ' . escapeshellarg('Accept: application/vnd.github+json') . ' '
-            . escapeshellarg('https://api.github.com/repos/PlasticStudio/ps-wordpress-dashboard/releases/latest')
-        ), true, 512, JSON_THROW_ON_ERROR);
-        $url = null;
-        foreach ($release['assets'] ?? [] as $asset) {
-            if (preg_match('/^ps-dashboard-\d+\.\d+\.\d+\.zip$/', $asset['name'] ?? '')) {
-                $url = $asset['browser_download_url'] ?? null;
-                break;
-            }
-        }
-        if (!$url) {
-            throw new \RuntimeException('The latest PS Dashboard release has no packaged plugin ZIP.');
-        }
-
-        $activate = test($wp . ' core is-installed --network') ? '--activate-network' : '--activate';
-        run($wp . ' plugin install ' . escapeshellarg($url) . ' ' . $activate, ['timeout' => 300]);
-    } else {
-        writeln('<info>PS Dashboard is already installed - skipping installation</info>');
+    if (test($wp . ' plugin is-installed ps-dashboard')) {
+        writeln('<info>PS Dashboard is already installed; preserving its files and activation state.</info>');
+        return;
     }
+
+    $release = json_decode(run(
+        'curl -fsSL --connect-timeout 10 --max-time 30 '
+        . '-H ' . escapeshellarg('Accept: application/vnd.github+json') . ' '
+        . escapeshellarg('https://api.github.com/repos/PlasticStudio/ps-wordpress-dashboard/releases/latest')
+    ), true, 512, JSON_THROW_ON_ERROR);
+    $url = null;
+    foreach ($release['assets'] ?? [] as $asset) {
+        if (preg_match('/^ps-dashboard-\d+\.\d+\.\d+\.zip$/', $asset['name'] ?? '')
+            && strpos($asset['browser_download_url'] ?? '', 'https://github.com/PlasticStudio/ps-wordpress-dashboard/releases/download/') === 0) {
+            $url = $asset['browser_download_url'] ?? null;
+            break;
+        }
+    }
+    if (!$url) {
+        throw new \RuntimeException('The latest PS Dashboard release has no packaged plugin ZIP.');
+    }
+
+    $activate = test($wp . ' core is-installed --network') ? '--activate-network' : '--activate';
+    run($wp . ' plugin install ' . escapeshellarg($url) . ' ' . $activate, ['timeout' => 300]);
 
     run($wp . ' plugin auto-updates enable ps-dashboard');
 });
@@ -214,7 +216,7 @@ task('sitehost:prepare', [
     'sitehost:ssh',
     'sitehost:config',
     'sitehost:sync-config',
-    'wordpress:checkdashboardinstalled',
+    'wordpress:install-dashboard',
 ]);
 
 // ==================================================================
@@ -470,7 +472,7 @@ task('deploy', [
     'wordpress:theme:symlink',
     'composer:install',
     'sitehost:sync-config',
-    'wordpress:checkdashboardinstalled',
+    'wordpress:install-dashboard',
 ]);
 
 after('deploy:failed', 'deploy:unlock');

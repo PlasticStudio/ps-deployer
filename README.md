@@ -3,6 +3,11 @@
 
 Shared SiteHost tasks live in `ps_base.php`, loaded by both CMS recipes.
 
+For a new WordPress site, run `dep wordpress:install-dashboard <host>` once after
+WordPress is installed. It installs and activates PS Dashboard and enables its
+auto-updates. Existing installations are preserved. Dashboard installation is
+not part of `sitehost:prepare` or `deploy`; see [the WordPress guide](docs/wordpress.md).
+
 CMS-specific SiteHost tasks and preparation sequences live in the SiteHost section
 of `ps_wordpress.php` or `ps_silverstripe.php`.
 
