@@ -5,6 +5,7 @@ namespace Deployer;
 use Deployer\Exception\GracefulShutdownException;
 
 require 'recipe/common.php';
+require_once __DIR__ . '/ps_base.php';
 
 // set('dotenv', '{{current_path}}/.env');
 set('keep_releases', 5);
@@ -16,6 +17,9 @@ set('identity_file', '~/.ssh/id_rsa');
 set('upgrade_path', '/container/application/upgrade');
 set('shared_path', '/container/application/shared');
 set('sitehost_restart_mode', 'container'); //This can also be set to apache
+
+// ==================================================================
+// SiteHost
 
 /**
  * Sitehost - this is the upgrade script from mysql 8 to 8.4
@@ -63,24 +67,6 @@ task('sitehost:upgrade-mysql:rollback', function () {
     run('cp {{upgrade_path}}/.env.backup {{shared_path}}/.env');
 });
 
-
-task('sitehost:prepare', [
-    'sitehost:symlink',
-    'sitehost:ssh',
-    'sitehost:phpconfig',
-    'sitehost:listreleases'
-]);
-
-
-//deploy post Sitehost major upgrade
-task('sitehost:prepare:deploy', [
-    'sitehost:prepare',
-    'deploy'
-]);
-
-//Future default .env file based on inputs, this might need to be in "first"
-//TODO: Set up sitehost container via api
-
 /**
  * Sitehost
  */
@@ -98,40 +84,6 @@ task('sitehost:symlink', function () {
 /**
  * Sitehost
  */
-task('sitehost:ssh', function () {
-    //Test if ssh keys for deployments have been generated.
-    if (test('[ ! -f ~/.ssh/id_rsa ]')) {
-        writeln('Generating new ssh key');
-        run('ssh-keygen -f ~/.ssh/id_rsa -t rsa -N ""');
-        run('cat ~/.ssh/id_rsa.pub', ['real_time_output' => true]);
-        writeln('Copy this key to the projects deploy keys on github');
-    } else {
-        writeln('ssh key found - skipping');
-        run('cat ~/.ssh/id_rsa.pub', ['real_time_output' => true]);
-        writeln('Copy this key to the projects deploy keys on github');
-    }
-});
-
-/**
- * Sitehost
- */
-task('sitehost:phpconfig', function () {
-    //Update php config to default
-    if (test('[ ! -f ~/container/config/php/conf.d/ps-custom.ini ]')) {
-        writeln('No default custom php has been configured');
-        writeln('Creating "~/container/config/php/conf.d/ps-custom.ini" and adding defaults');
-        run('echo "memory_limit=512M" >> ~/container/config/php/conf.d/ps-custom.ini');
-        //TODO: POST_MAX
-        //TODO: EXECUTION TIME
-        //TODO: UPLOAD_MAX
-    } else {
-        writeln('php has been configured - skipping');
-    }
-});
-
-/**
- * Sitehost
- */
 task('sitehost:listreleases', function () {
     if (test('[ -d ~/container/application/releases ]')) {
         run('ls ~/container/application/releases', ['real_time_output' => true]);
@@ -140,168 +92,22 @@ task('sitehost:listreleases', function () {
     }
 });
 
+task('sitehost:prepare', [
+    'sitehost:symlink',
+    'sitehost:ssh',
+    'sitehost:phpconfig',
+    'sitehost:listreleases'
+]);
 
 
-task('sitehost:restart', function () {
+//deploy post Sitehost major upgrade
+task('sitehost:prepare:deploy', [
+    'sitehost:prepare',
+    'deploy'
+]);
 
-    //check restart mode
-    if (get('sitehost_restart_mode') == 'restart-apache-php') {
-        writeln('<info>Restarting apache & php</info>');
-        run('supervisorctl restart apache2 php');
-        return;
-    }
-
-    if (get('sitehost_restart_mode') == 'signal-apache-php') {
-        writeln('<info>signal SIGUSR2 php</info>');
-        run('supervisorctl signal SIGUSR2 php');
-        writeln('<info>signal SIGUSR1 apache2</info>');
-        run('supervisorctl signal SIGUSR1 apache2');
-        return;
-    }
-
-    //fallback to normal
-
-    if (testLocally('[ -f /var/www/sitehost-api-key.txt ]')) {
-        $config = file_get_contents('/var/www/sitehost-api-key.txt');
-        set('sitehost_api_key', trim($config));
-    }
-
-    if (!get('sitehost_api_key')) {
-        writeln('<error>SKIPPING SITEHOST RESTART - sitehost_api_key not set - You may need to add a the sitehost-api-key.txt to your parent directory or update your docker image</error>');
-        return;
-    }
-
-    if (!get('sitehost_client_id')) {
-        writeln('<error>SKIPPING SITEHOST RESTART - sitehost_client_id not set</error>');
-        return;
-    }
-
-    if (!get('sitehost_server_name')) {
-        writeln('<error>SKIPPING SITEHOST RESTART - sitehost_server_name not set</error>');
-        return;
-    }
-
-    if (!get('sitehost_stack_name')) {
-        writeln('<error>SKIPPING SITEHOST RESTART - sitehost_stack_name not set</error>');
-        return;
-    }
-
-    $ch = curl_init();
-    curl_setopt($ch, CURLOPT_URL, "https://api.sitehost.nz/1.2/cloud/stack/restart.json");
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-    curl_setopt($ch, CURLOPT_POST, 1);
-    $body = array(
-        'apikey' => get('sitehost_api_key'),
-        'client_id' => get('sitehost_client_id'),
-        'server' => get('sitehost_server_name'),
-        'name' => get('sitehost_stack_name'),
-    );
-    curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
-    writeln('<info>Trigger a containter restart {{sitehost_stack_name}} on {{sitehost_server_name}}</info>');
-
-    $response = curl_exec($ch);
-    $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-
-    writeln('<info>Response from Sitehost: ' . $response . '</info>');
-
-    curl_close($ch);
-
-    //Todo loop over and wait for success response
-});
-
-
-
-task('sitehost:backup', function () {
-    if (testLocally('[ -f /var/www/sitehost-api-key.txt ]')) {
-        $config = file_get_contents('/var/www/sitehost-api-key.txt');
-        set('sitehost_api_key', trim($config));
-    }
-
-    if (!get('sitehost_api_key')) {
-        writeln('<error>SKIPPING SITEHOST BACKUP - sitehost_api_key not set - You may need to add a the sitehost-api-key.txt to your parent directory or update your docker image</error>');
-        return;
-    }
-
-    if (!get('sitehost_client_id')) {
-        writeln('<error>SKIPPING SITEHOST BACKUP - sitehost_client_id not set</error>');
-        return;
-    }
-
-    if (!get('sitehost_server_name')) {
-        writeln('<error>SKIPPING SITEHOST BACKUP - sitehost_server_name not set</error>');
-        return;
-    }
-
-    if (!get('sitehost_stack_name')) {
-        writeln('<error>SKIPPING SITEHOST BACKUP - sitehost_stack_name not set</error>');
-        return;
-    }
-
-    $ch = curl_init();
-    curl_setopt($ch, CURLOPT_URL, "https://api.sitehost.nz/1.2/cloud/stack/backup.json");
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-    curl_setopt($ch, CURLOPT_POST, 1);
-    $body = array(
-        'apikey' => get('sitehost_api_key'),
-        'client_id' => get('sitehost_client_id'),
-        'server' => get('sitehost_server_name'),
-        'name' => get('sitehost_stack_name'),
-    );
-    curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
-    writeln('<info>Trigger a containter backup {{sitehost_stack_name}} on {{sitehost_server_name}}</info>');
-
-    $backupResponse = curl_exec($ch);
-    $backupStatusCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-
-    writeln('<info>Response from Sitehost: ' . $backupResponse . '</info>');
-
-    curl_close($ch);
-
-    $backupResponse = json_decode($backupResponse, true);
-
-    // if response.status is true, start looping the job endpoint to wait for a completed response
-    if ($backupStatusCode == 200 && isset($backupResponse['return']) && isset($backupResponse['return']['job_id'])) {
-
-        writeln('<info>Waiting for backup to complete...</info>');
-
-        $job_url = "https://api.sitehost.nz/1.2/job/get.json?apikey=" . get('sitehost_api_key') . "&job_id=" . $backupResponse['return']['job_id'] . "&type=scheduler"; // scheduler or daemon
-
-        $ch = curl_init();
-
-        // Loop until the job is completed
-        do {
-            sleep(5); //. Check every 5 seconds for completed backup
-
-            curl_setopt($ch, CURLOPT_URL, $job_url);
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-            $jobResponse = curl_exec($ch);
-            $jobStatusCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-
-            // Decode the response and check the status
-            $jobStatus = json_decode($jobResponse, true);
-
-        } while ($jobStatus['return']['state'] != 'Completed');
-
-        curl_close($ch);
-
-        writeln('<info>Backup completed</info>');
-
-    }
-});
-
-
-
-task('sitehost:deploymentbackup', function () {
-
-    if (askConfirmation('Do you want to run a backup before deploying?')) {
-        invoke("sitehost:backup");
-    } else {
-        writeln('Ok, skipping backup.');
-    }
-
-})->select('stage=prod');
-
-
+//Future default .env file based on inputs, this might need to be in "first"
+//TODO: Set up sitehost container via api
 
 /**
  * Silverstripe configuration
@@ -387,67 +193,252 @@ task('confirm', function () {
     }
 })->select('stage=prod');
 
+// ==================================================================
+// Environment Sync
+
+set('local_path', '/var/www/html');
+set('local_assets_path', function () {
+    $path = rtrim(get('local_path'), '/');
+    return $path . (testLocally('[ -d ' . escapeshellarg($path . '/public') . ' ]') ? '/public/assets/' : '/assets/');
+});
+set('remote_assets_path', '{{shared_path}}/{{shared_assets}}/');
+set('remote_assets_backup_path', '{{remote_backups_path}}/latest/application/shared/{{shared_assets}}/');
+
+/**
+ * Run the MySQL client with the target environment's SilverStripe credentials.
+ * Local SS_DATABASE_* values come from the Docker Compose web container.
+ */
+function silverstripeDatabaseCommand($operation, $remote = false)
+{
+    $script = <<<'PHP_SCRIPT'
+require 'vendor/autoload.php';
+
+if (!class_exists('SilverStripe\Core\EnvironmentLoader')) {
+    throw new RuntimeException('Database sync requires SilverStripe 4 or later.');
+}
+
+(new \SilverStripe\Core\EnvironmentLoader())->loadFile($argv[2]);
+$value = function ($name, $default = '') {
+    $value = \SilverStripe\Core\Environment::getEnv($name);
+    return $value === false || $value === null ? $default : (string) $value;
+};
+
+$name = $value('SS_DATABASE_NAME');
+$user = $value('SS_DATABASE_USERNAME');
+if ($name === '' || $user === '') {
+    throw new RuntimeException('Set SS_DATABASE_NAME and SS_DATABASE_USERNAME in the Docker Compose web environment or .env before syncing.');
+}
+$name = $value('SS_DATABASE_PREFIX') . $name . $value('SS_DATABASE_SUFFIX');
+
+if ($argv[1] === 'check') {
+    exit(0);
+}
+
+$arguments = [
+    '--host=' . $value('SS_DATABASE_SERVER', 'localhost'),
+    '--port=' . $value('SS_DATABASE_PORT', '3306'),
+    '--user=' . $user,
+];
+
+if ($argv[1] === 'export') {
+    $command = array_merge(['mysqldump'], $arguments, [
+        '--single-transaction', '--quick', '--no-tablespaces', '--', $name,
+    ]);
+} elseif ($argv[1] === 'import') {
+    $command = array_merge(['mysql'], $arguments, [$name]);
+} else {
+    throw new InvalidArgumentException('Unknown database sync operation.');
+}
+
+// Keep the password out of command arguments and Deployer output.
+putenv('MYSQL_PWD=' . $value('SS_DATABASE_PASSWORD'));
+$process = proc_open($command, [STDIN, STDOUT, STDERR], $pipes);
+if (!is_resource($process)) {
+    throw new RuntimeException('Unable to start the MySQL client.');
+}
+exit(proc_close($process));
+PHP_SCRIPT;
+
+    $path = rtrim(get($remote ? 'current_path' : 'local_path'), '/');
+    $envPath = $remote ? rtrim(get('shared_path'), '/') . '/.env' : $path . '/.env';
+
+    return 'cd ' . escapeshellarg($path)
+        . ' && php -r ' . escapeshellarg($script)
+        . ' ' . escapeshellarg($operation)
+        . ' ' . escapeshellarg($envPath);
+}
+
+/**
+ * Select a database dump from the chosen container backup, without using the live database.
+ */
+function silverstripeBackupDatabaseCommand()
+{
+    $path = rtrim(remoteBackupPath(get('remote_db_backup_path')), '/');
+    $script = <<<'PHP_SCRIPT'
+$root = $argv[1];
+$files = [];
+$iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+foreach ($iterator as $file) {
+    if ($file->isFile() && preg_match('/\.sql(?:\.gz)?$/i', $file->getFilename())) {
+        $files[] = substr($file->getPathname(), strlen($root) + 1);
+    }
+}
+natsort($files);
+echo json_encode(array_values($files), JSON_THROW_ON_ERROR);
+PHP_SCRIPT;
+
+    $files = json_decode(run('php -r ' . escapeshellarg($script) . ' ' . escapeshellarg($path)), true, 512, JSON_THROW_ON_ERROR);
+    if (empty($files)) {
+        throw new \RuntimeException('No SQL backups found in ' . $path);
+    }
+    $file = count($files) === 1 ? $files[0] : askChoice('Choose a database backup to import', $files, 0);
+    if (is_array($file)) {
+        $file = reset($file);
+    }
+    if (!in_array($file, $files, true)) {
+        throw new \InvalidArgumentException('Invalid database backup selected.');
+    }
+
+    writeln('<info>Restoring database backup: ' . $file . '</info>');
+    return (str_ends_with(strtolower($file), '.gz') ? 'gzip -dc -- ' : 'cat -- ')
+        . escapeshellarg($path . '/' . $file);
+}
+
+/**
+ * Finish reading the source SQL before importing into the destination database.
+ */
+function silverstripeSyncDatabase($toRemote)
+{
+    runLocally(silverstripeDatabaseCommand('check'));
+    if ($toRemote) {
+        run(silverstripeDatabaseCommand('check', true));
+    }
+
+    $ssh = 'ssh -p ' . escapeshellarg((string) get('port', 22)) . ' '
+        . escapeshellarg(get('remote_user') . '@' . get('hostname'));
+    $remoteSource = $toRemote ? silverstripeDatabaseCommand('import', true) : silverstripeBackupDatabaseCommand();
+    $remoteCommand = $ssh . ' ' . escapeshellarg($remoteSource);
+    $localCommand = silverstripeDatabaseCommand($toRemote ? 'export' : 'import');
+    $export = $toRemote ? $localCommand : $remoteCommand;
+    $import = $toRemote ? $remoteCommand : $localCommand;
+
+    $script = 'set -e; umask 077; dump=$(mktemp); trap \'rm -f "$dump"\' EXIT; '
+        . '( ' . $export . ' ) > "$dump"; ( ' . $import . ' ) < "$dump"';
+    runLocally('bash -o pipefail -c ' . escapeshellarg($script), ['timeout' => 1800]);
+    writeln('<info>Database sync complete</info>');
+}
+
+task('syncfromremote', [
+    'savefromremote:select-backup',
+    'syncfromremote:confirm',
+    'syncfromremote:db',
+    'syncfromremote:assets',
+]);
+
+task('syncfromremote:confirm', function () {
+    if (!askConfirmation('This will OVERWRITE your LOCAL database and assets with backup ' . get('remote_backup_name') . '. Continue?')) {
+        throw new GracefulShutdownException('User aborted the sync.');
+    }
+});
+
+task('syncfromremote:db', function () {
+    silverstripeSyncDatabase(false);
+});
+
+task('syncfromremote:assets', function () {
+    $localPath = rtrim(get('local_assets_path'), '/') . '/';
+    $remotePath = get('remote_user') . '@' . get('hostname') . ':'
+        . rtrim(remoteBackupPath(get('remote_assets_backup_path')), '/') . '/';
+    $ssh = 'ssh -p ' . escapeshellarg((string) get('port', 22));
+    runLocally('mkdir -p ' . escapeshellarg($localPath));
+    runLocally(
+        'rsync -avzP --delete -e ' . escapeshellarg($ssh) . ' '
+        . escapeshellarg($remotePath) . ' ' . escapeshellarg($localPath),
+        ['timeout' => 1800]
+    );
+});
+
+task('synctoremote', [
+    'synctoremote:confirm',
+    'synctoremote:doubleconfirm',
+    'sitehost:backup',
+    'synctoremote:db',
+    'synctoremote:assets',
+]);
+
+task('synctoremote:confirm', function () {
+    $siteUrl = get('site_url', get('hostname'));
+    $input = ask("This will OVERWRITE the REMOTE database and assets on {$siteUrl}. Type {$siteUrl} to confirm: ");
+    if (trim($input) !== $siteUrl) {
+        throw new GracefulShutdownException('User aborted the sync.');
+    }
+});
+
+task('synctoremote:doubleconfirm', function () {
+    if (!askConfirmation('Are you sure you want to sync your local environment to production?')) {
+        throw new GracefulShutdownException('User aborted the sync.');
+    }
+})->select('stage=prod');
+
+task('synctoremote:db', function () {
+    silverstripeSyncDatabase(true);
+});
+
+task('synctoremote:assets', function () {
+    $localPath = rtrim(get('local_assets_path'), '/') . '/';
+    if (!testLocally('[ -d ' . escapeshellarg($localPath) . ' ]')) {
+        throw new \RuntimeException('Local assets directory does not exist: ' . $localPath);
+    }
+    $remotePath = rtrim(get('remote_assets_path'), '/') . '/';
+    $destination = get('remote_user') . '@' . get('hostname') . ':' . $remotePath;
+    $ssh = 'ssh -p ' . escapeshellarg((string) get('port', 22));
+    run('mkdir -p ' . escapeshellarg($remotePath));
+    runLocally(
+        'rsync -avzP --delete -e ' . escapeshellarg($ssh) . ' '
+        . escapeshellarg($localPath) . ' ' . escapeshellarg($destination),
+        ['timeout' => 1800]
+    );
+});
+
 task('savefromremote', [
+    'savefromremote:select-backup',
     'savefromremote:db',
     'savefromremote:assets'
 ]);
 
 task('savefromremote:latest', [
     'sitehost:backup',
+    'savefromremote:use-latest',
     'savefromremote:db',
     'savefromremote:assets'
 ]);
 
 /**
  * Save DB from server.
- * Grabs the most recent backup i.e. previous nights DB
+ * Downloads database files from the selected backup.
  */
 task('savefromremote:db', function () {
-    writeln('<info>Retrieving db from SiteHost</info>');
-    writeln('<comment>Running rsync command "rsync -avhzrP {{remote_user}}@{{alias}}:{{remote_db_backup_path}} ./from-remote/"</comment>');
-    //-a, –archive | -v, –verbose | -h, –human-readable | -z, –compress | r, –recursive | -P,  --partial and --progress
-    runLocally('rsync -aqzrP {{remote_user}}@{{alias}}:{{remote_db_backup_path}} ./from-remote/', ['timeout' => 1800]);
+    $path = remoteBackupPath(get('remote_db_backup_path'));
+    writeln('<info>Retrieving database backup from ' . $path . '</info>');
+    runLocally(
+        'rsync -aqzrP {{remote_user}}@{{alias}}:' . escapeshellarg($path) . ' ./from-remote/',
+        ['timeout' => 1800]
+    );
     writeln('<info>Done!</info>');
 });
 
 /**
  * Save Assets from server.
- * Grabs the most recent backup i.e. previous nights Assets
+ * Downloads assets from the selected backup.
  */
 task('savefromremote:assets', function () {
-    writeln('<info>Save assets from SiteHost</info>');
-    writeln('<comment>Running rsync command rsync -avhzrP {{remote_user}}@{{alias}}:{{remote_assets_backup_path}} ./from-remote/</comment>');
-    //-a, –archive | -v, –verbose | -h, –human-readable | -z, –compress | r, –recursive | -P,  --partial and --progress
-    runLocally('rsync -avhzrP  {{remote_user}}@{{alias}}:{{remote_assets_backup_path}} ./from-remote/', ['timeout' => 1800]);
-
-    writeln('<info>==============</info>');
+    $path = remoteBackupPath(get('remote_assets_backup_path'));
+    writeln('<info>Downloading assets from ' . $path . '</info>');
+    runLocally(
+        'rsync -avhzrP {{remote_user}}@{{alias}}:' . escapeshellarg($path) . ' ./from-remote/',
+        ['timeout' => 1800]
+    );
     writeln('<info>Done!</info>');
-    writeln('<info>==============</info>');
-});
-
-/**
- * Save specific logs from server.
- * Downloads silverstripe.log, apache2/error.log, and apache2/access.log
- */
-task('savefromremote:logs', function () {
-    writeln('<info>Retrieving specific logs from SiteHost</info>');
-
-    // Ensure the local directory exists
-    runLocally('mkdir -p ./from-remote/logs/apache2');
-
-    // Download silverstripe.log
-    writeln('<comment>Downloading silverstripe.log</comment>');
-    runLocally('rsync -avzP {{remote_user}}@{{alias}}:/container/logs/silverstripe.log ./from-remote/logs/', ['timeout' => 600]);
-
-    // Download apache2/error.log
-    writeln('<comment>Downloading apache2/error.log</comment>');
-    runLocally('rsync -avzP {{remote_user}}@{{alias}}:/container/logs/apache2/error.log ./from-remote/logs/apache2/', ['timeout' => 600]);
-
-    // Download apache2/access.log
-    writeln('<comment>Downloading apache2/access.log</comment>');
-    runLocally('rsync -avzP {{remote_user}}@{{alias}}:/container/logs/apache2/access.log ./from-remote/logs/apache2/', ['timeout' => 600]);
-
-    writeln('<info>Log retrieval completed!</info>');
 });
 
 /**
@@ -499,6 +490,7 @@ task('deploy', [
     // TODO: check if required 'deploy:clear_paths',
     'silverstripe:buildflush',
     'deploy:publish',
+    'sitehost:sync-config',
     'sitehost:restart'
 ]);
 

@@ -10,5 +10,7 @@
       "email": "joe@psdigital.co.nz"
     }
   ],
-  "require": {}
+  "require": {
+    "symfony/event-dispatcher": "^5.4"
+  }
 }

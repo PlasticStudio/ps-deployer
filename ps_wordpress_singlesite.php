@@ -19,7 +19,7 @@ task('wordpress:singlesite:syncfromremote:db', function () {
     writeln("<info>Local URL: {$localUrl}</info>");
     writeln("<info>Local WP Path: {$localWpPath}</info>");
 
-    $skipTablesOption = buildSkipTablesOption();
+    $skipTablesOption = buildSkipTablesOption(true);
 
     writeln('<comment>Exporting remote database and importing locally...</comment>');
     $exportCommand = "ssh {$remoteUser}@{$hostname} \"cd {$sharedPath} && ~/bin/wp db export - --allow-root {$skipTablesOption}\"";
