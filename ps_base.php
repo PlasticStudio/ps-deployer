@@ -2,6 +2,8 @@
 
 namespace Deployer;
 
+require_once __DIR__ . '/ps_ssh.php';
+
 set('sitehost_client_id', '969806');
 set('php_config', []);
 set('remote_backups_path', '/container/backups/containers');

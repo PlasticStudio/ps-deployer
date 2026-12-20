@@ -5,7 +5,6 @@ namespace Deployer;
 use Deployer\Exception\GracefulShutdownException;
 
 require __DIR__ . '/ps_base.php';
-require __DIR__ . '/ps_ssh.php';
 
 set('keep_releases', 5);
 set('writable_mode', 'chmod');
